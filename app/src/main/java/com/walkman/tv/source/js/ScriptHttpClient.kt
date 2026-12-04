@@ -3,6 +3,7 @@ package com.walkman.tv.source.js
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Headers
+import okhttp3.MultipartBody
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -103,18 +104,32 @@ class ScriptHttpClient(private val client: OkHttpClient) {
         val contentType: String? = headerCI(callerHeaders, "Content-Type")
         var body: RequestBody? = null
 
+        var multipartBody = false
         if (method == "POST" && options.has("form") && options.opt("form") is JSONObject) {
             body = encodeForm(options.getJSONObject("form"))
                 .toRequestBody((contentType ?: "application/x-www-form-urlencoded").toMediaTypeOrNull())
         } else if (method == "POST" && options.has("formData") && options.opt("formData") is JSONObject) {
-            body = options.getJSONObject("formData").toString()
-                .toRequestBody((contentType ?: "multipart/form-data").toMediaTypeOrNull())
+            // Match React Native fetch: create multipart bytes and a boundary-bearing Content-Type.
+            val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+            val fields = options.getJSONObject("formData")
+            fields.keys().forEach { key ->
+                val value = fields.opt(key)
+                if (value != null && value != JSONObject.NULL) {
+                    multipart.addFormDataPart(key, value.toString())
+                }
+            }
+            body = multipart.build()
+            multipartBody = true
         } else if (options.has("body") && !options.isNull("body")) {
             val raw = options.get("body")
             val effectiveCt = contentType ?: if (method == "POST") "application/json" else null
             val ctLower = (effectiveCt ?: "").lowercase()
             val text: String = when {
-                ctLower.contains("application/json") && raw is JSONObject -> raw.toString()
+                ctLower.contains("application/json") -> when (raw) {
+                    is JSONObject, is JSONArray -> raw.toString()
+                    is String -> JSONObject.quote(raw)
+                    else -> raw.toString()
+                }
                 raw is JSONObject -> raw.toString()
                 raw is JSONArray -> bytesFromIntArray(raw).let { String(it, Charsets.ISO_8859_1) }
                 else -> raw.toString()
@@ -131,7 +146,10 @@ class ScriptHttpClient(private val client: OkHttpClient) {
 
         // Headers (caller first)
         val hb = Headers.Builder()
-        callerHeaders.forEach { (k, v) -> hb.add(k, v) }
+        callerHeaders.forEach { (k, v) ->
+            // MultipartBody must supply its own boundary-bearing Content-Type.
+            if (!(multipartBody && k.equals("Content-Type", ignoreCase = true))) hb.add(k, v)
+        }
         if (headerCI(callerHeaders, "User-Agent") == null) hb.add("User-Agent", DEFAULT_UA)
         if (headerCI(callerHeaders, "Accept") == null) hb.add("Accept", "application/json")
         builder.headers(hb.build())
