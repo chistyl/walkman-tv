@@ -28,6 +28,7 @@ class BuiltInResolver(client: OkHttpClient) {
             SourceID.KW -> resolveKuwo(track.songmid, quality)
             SourceID.WY -> ResolvedURL(resolveNetEase(track.songmid))
             SourceID.KG -> ResolvedURL(resolveKugou(track))
+            SourceID.TX -> resolveQQ(track, quality)
             else -> throw ResolveException("內建直連暫不支援 ${track.source.displayName}")
         }
     }
@@ -127,6 +128,67 @@ class BuiltInResolver(client: OkHttpClient) {
             return data.optString("play_backup_url").ifBlank {
                 throw ResolveException("酷狗免費音源未回傳播放網址")
             }
+        }
+    }
+
+    // MARK: QQ Music
+
+    /**
+     * Port of the public LX source's VKey request. The free, unauthenticated tier is
+     * requested only; an empty purl (VIP/login restricted) is treated as unavailable.
+     */
+    private fun resolveQQ(track: Track, quality: Quality): ResolvedURL {
+        val mediaMid = track.extras["strMediaMid"]?.takeIf { it.isNotBlank() }
+            ?: throw ResolveException("QQ 歌曲缺少 strMediaMid，無法取得 VKey")
+        val filename = "M500${mediaMid}.mp3"
+        val songMid = track.songmid
+        val req0 = JSONObject()
+            .put("module", "vkey.GetVkeyServer")
+            .put("method", "CgiGetVkey")
+            .put("param", JSONObject()
+                .put("filename", org.json.JSONArray().put(filename))
+                .put("guid", "10000")
+                .put("songmid", org.json.JSONArray().put(songMid))
+                .put("songtype", org.json.JSONArray().put(0))
+                .put("uin", "0")
+                .put("loginflag", 1)
+                .put("platform", "20"))
+        val data = JSONObject()
+            .put("req_0", req0)
+            .put("loginUin", "0")
+            .put("comm", JSONObject()
+                .put("uin", "0")
+                .put("format", "json")
+                .put("ct", 24)
+                .put("cv", 0))
+        val endpoint = okhttp3.HttpUrl.Builder()
+            .scheme("https")
+            .host("u.y.qq.com")
+            .addPathSegments("cgi-bin/musicu.fcg")
+            .addQueryParameter("format", "json")
+            .addQueryParameter("data", data.toString())
+            .build()
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("User-Agent", UA)
+            .header("Referer", "https://y.qq.com/")
+            .header("channel", "0146951")
+            .header("uid", "1234")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ResolveException("QQ VKey HTTP ${response.code}")
+            val root = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+                ?: throw ResolveException("QQ VKey 回傳資料格式錯誤")
+            val reqData = root.optJSONObject("req_0")?.optJSONObject("data")
+                ?: throw ResolveException("QQ VKey 未回傳資料")
+            val info = reqData.optJSONArray("midurlinfo")?.optJSONObject(0)
+                ?: throw ResolveException("QQ VKey 未回傳歌曲資訊")
+            val purl = info.optString("purl")
+            if (purl.isBlank()) throw ResolveException("QQ 此曲目沒有可用的免費播放網址")
+            val sip = reqData.optJSONArray("sip")?.optString(0).orEmpty()
+            if (sip.isBlank()) throw ResolveException("QQ VKey 未回傳串流主機")
+            val warning = if (quality != Quality.K128) "QQ 直連免費解析目前使用 128k 音質" else null
+            return ResolvedURL(sip + purl, warning)
         }
     }
 
