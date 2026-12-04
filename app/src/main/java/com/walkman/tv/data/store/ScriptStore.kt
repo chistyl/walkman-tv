@@ -4,8 +4,6 @@ import android.content.Context
 import com.walkman.tv.data.model.UserScript
 import com.walkman.tv.source.SourceManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,64 +27,15 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     val scripts: StateFlow<List<UserScript>> = _scripts.asStateFlow()
 
     /**
-     * Load saved scripts first, then install the bundled 野花 v1 source only when no matching
-     * source is already present. Existing user scripts are never replaced or removed.
-     *
-     * The bundled script performs network requests during initialization. Keep that operation
-     * bounded and best-effort so an unavailable third-party service cannot prevent app startup.
+     * Load saved user scripts, removing the retired bundled 野花 source from older installs.
+     * The bundled source is no longer shipped or initialized.
      */
-    suspend fun loadAll(installBundled: Boolean = true) {
+    suspend fun loadAll() {
         val persisted = withContext(Dispatchers.IO) { store.load() }
-        _scripts.value = persisted
-        persisted.filter { it.enabled }.forEach { sourceManager.load(it) }
-        if (installBundled) installBundledYehuaIfMissing()
-    }
-
-    /** Optional first-run source setup; callers may defer this network work until after startup. */
-    suspend fun installBundledIfMissing() {
-        installBundledYehuaIfMissing()
-    }
-
-    private suspend fun installBundledYehuaIfMissing() {
-        mutationMutex.withLock {
-        // Treat either historical display name as an existing installation. This also protects
-        // a user's manually imported copy, even if its author metadata differs.
-        if (_scripts.value.any { it.name.trim() in BUNDLED_YEHUA_NAMES }) return
-
-        val raw = try {
-            withContext(Dispatchers.IO) {
-                context.assets.open(BUNDLED_YEHUA_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return
-        }
-
-        // Do not block startup indefinitely on a third-party source's init/network requests.
-        val imported = try {
-            withTimeoutOrNull(BUNDLED_IMPORT_TIMEOUT_MS) { importUnlocked(raw) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            android.util.Log.w(TAG, "Bundled 野花 v1 source import failed: ${error.message}")
-            return
-        } ?: run {
-            android.util.Log.w(TAG, "Bundled 野花 v1 source import timed out")
-            return
-        }
-        imported.onFailure {
-            android.util.Log.w(TAG, "Bundled 野花 v1 source was rejected: ${it.message}")
-        }
-        }
-    }
-
-    /** Result of [import]: [replaced] is the older copy of the same script (same name + author)
-     *  that this import updated in place, or null when it was added as a new source. */
-    data class Imported(val script: UserScript, val replaced: UserScript?) {
-        val message: String
-            get() = if (replaced == null) "已新增音源：${script.name}"
-            else "已更新音源：${script.name}（替换了同名旧版本${replaced.version.takeIf { it.isNotBlank() }?.let { " v$it" } ?: ""}）"
+        val retained = persisted.filterNot { it.name.trim() in RETIRED_YEHUA_NAMES }
+        _scripts.value = retained
+        retained.filter { it.enabled }.forEach { sourceManager.load(it) }
+        if (retained.size != persisted.size) persist()
     }
 
     /**
@@ -147,10 +96,7 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     private suspend fun persist() = withContext(Dispatchers.IO) { store.save(_scripts.value) }
 
     companion object {
-        private const val TAG = "ScriptStore"
-        private const val BUNDLED_YEHUA_ASSET = "script/yehua-v1.js"
-        private const val BUNDLED_IMPORT_TIMEOUT_MS = 12_000L
-        private val BUNDLED_YEHUA_NAMES = setOf("野花🌷", "野花")
+        private val RETIRED_YEHUA_NAMES = setOf("野花🌷", "野花")
 
         private val headerBlock = Regex("""/\*[\s\S]*?\*/""")
         private val tagLine = Regex("""@(\w+)\s+(.+)""")
