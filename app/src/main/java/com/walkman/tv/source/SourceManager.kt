@@ -182,18 +182,23 @@ class SourceManager(
                 }
             }
 
-            // Try built-in endpoints on matching alternative results as well. The resolver
-            // currently supports KW/WY; KG/TX remain available through their loaded providers.
+            // Try built-in endpoints on matching alternative results as well. This covers
+            // KW/WY/KG/TX without requiring an imported provider script.
             val altQuality = alt.qualities.firstOrNull() ?: Quality.K128
             attempt {
                 builtIn.resolve(alt, altQuality).also { result ->
                     if (result.warning?.contains("DRM", ignoreCase = true) == true) {
                         throw SourceException("alternative source returned a restricted placeholder")
                     }
-                }.let { result -> checkedPlayUrl(result.url) }
-            }.getOrNull()?.let { url ->
+                }.let { result -> result.copy(url = checkedPlayUrl(result.url)) }
+            }.getOrNull()?.let { resolved ->
                 val warn = "原本的 ${track.source.displayName} 音源無法取得播放網址，已自動切換至 ${alt.source.displayName}"
-                return ResolvedTrack(url, ResolveOrigin.OtherSource(alt.source), altQuality, warn)
+                return ResolvedTrack(
+                    resolved.url,
+                    ResolveOrigin.OtherSource(alt.source),
+                    resolved.actualQuality ?: altQuality,
+                    resolved.warning ?: warn,
+                )
             }
         }
         return null
