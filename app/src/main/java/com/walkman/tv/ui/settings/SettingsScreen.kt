@@ -346,3 +346,14 @@ private fun qualityIcon(q: Quality): androidx.compose.ui.graphics.vector.ImageVe
     Quality.MASTER -> Icons.Filled.Diamond
 }
 
+
+
+private fun hasStorageWriteAccess(ctx: android.content.Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(
+            ctx,
+            android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
