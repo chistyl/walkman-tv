@@ -140,7 +140,7 @@ class SourceManager(
         if (scriptFor(track.source, "musicUrl") == null) {
             throw SourceException("目前找不到可用的 ${track.source.displayName} 播放解析來源，系統已自動搜尋其他已啟用平台")
         }
-        throw SourceException("這首 ${track.source.displayName} 歌曲無法取得播放網址，請換一首歌曲或更換可用的指令碼")
+        throw SourceException("這首 ${track.source.displayName} 歌曲目前沒有可用的播放串流，請改試其他歌曲或其他已啟用的平台")
     }
 
     /** Enabled online providers are supplied by the global settings switch. */
