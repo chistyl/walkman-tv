@@ -106,7 +106,7 @@ class BuiltInResolver(client: OkHttpClient) {
         val hash = track.extras["hash"]?.takeIf { it.isNotBlank() }
             ?: track.songmid.takeIf { it.isNotBlank() }
             ?: throw ResolveException("酷狗曲目缺少 FileHash")
-        val url = "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=$hash"
+        val url = "http://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=$hash"
         val json = runCatching { JSONObject(get(url) ?: throw ResolveException("酷狗沒有回傳播放資料")) }
             .getOrElse { throw ResolveException("酷狗播放解析失敗：${it.message}") }
         if (json.optInt("pay_type", 0) != 0) {
@@ -116,8 +116,7 @@ class BuiltInResolver(client: OkHttpClient) {
             ?: throw ResolveException("酷狗未提供可播放的免費串流")
         val bitrate = json.optInt("bitRate", 128)
         val actual = if (bitrate >= 256) Quality.K320 else Quality.K128
-        val warning = if (actual.ordinal < quality.ordinal) null else null
-        return ResolvedURL(playUrl, warning, actual)
+        return ResolvedURL(playUrl, actualQuality = actual)
     }
 
     // MARK: QQ Music — public vkey endpoint. Blank purl means unavailable to this session.
@@ -147,11 +146,12 @@ class BuiltInResolver(client: OkHttpClient) {
                     .put("method", "CgiGetVkey")
                     .put("param", param)
                 )
-            val response = runCatching { postJson(QQ_VKEY_URL, requestJson.toString()) }
-                .getOrElse {
-                    lastError = "QQ 音樂連線失敗：${it.message}"
-                    continue
-                }
+            val response = try {
+                postJson(QQ_VKEY_URL, requestJson.toString())
+            } catch (error: Exception) {
+                lastError = "QQ 音樂連線失敗：${error.message}"
+                continue
+            }
             val data = runCatching {
                 JSONObject(response).optJSONObject("req_1")?.optJSONObject("data")
             }.getOrNull()
