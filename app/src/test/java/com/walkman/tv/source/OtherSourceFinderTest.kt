@@ -28,7 +28,6 @@ class OtherSourceFinderTest {
         assertEquals(setOf(SourceID.KW, SourceID.WY), requested.toSet())
         assertEquals(2, requested.size)
         assertEquals(setOf(SourceID.KW, SourceID.WY), matches.map { it.source }.toSet())
-        assertEquals(original.id, original.id)
     }
 
     private fun track(source: SourceID) = Track(
