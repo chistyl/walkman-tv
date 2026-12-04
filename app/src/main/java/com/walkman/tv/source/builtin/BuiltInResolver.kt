@@ -5,10 +5,10 @@ import com.walkman.tv.data.model.SourceID
 import com.walkman.tv.data.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -193,8 +193,8 @@ class BuiltInResolver(client: OkHttpClient) {
     }
 
     private fun postJson(url: String, body: String): String {
-        val mediaType = MediaType.parse("application/json; charset=utf-8")
-        val requestBody = RequestBody.create(mediaType, body)
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val requestBody = body.toRequestBody(mediaType)
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
