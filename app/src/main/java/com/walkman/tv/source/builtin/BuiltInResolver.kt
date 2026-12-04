@@ -5,17 +5,28 @@ import com.walkman.tv.data.model.SourceID
 import com.walkman.tv.data.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Direct platform endpoints used as a last-resort fallback (iOS `BuiltInResolver`).
- * Only kw / wy are feasible without complex signing.
+ * Direct public playback endpoints used as a last-resort fallback.
+ *
+ * The KG/TX request shapes are adapted from the public-provider implementations in
+ * MoTeam-cn/Music-Api (Apache-2.0): https://github.com/MoTeam-cn/Music-Api
+ * Only a URL returned by the platform endpoint is accepted. Empty/restricted responses
+ * fail closed; this resolver does not synthesize protected URLs or bypass entitlements.
  */
 class BuiltInResolver(client: OkHttpClient) {
 
-    data class ResolvedURL(val url: String, val warning: String? = null)
+    data class ResolvedURL(
+        val url: String,
+        val warning: String? = null,
+        val actualQuality: Quality? = null,
+    )
     class ResolveException(message: String) : Exception(message)
 
     private val client = client.newBuilder()
@@ -26,7 +37,9 @@ class BuiltInResolver(client: OkHttpClient) {
     suspend fun resolve(track: Track, quality: Quality): ResolvedURL = withContext(Dispatchers.IO) {
         when (track.source) {
             SourceID.KW -> resolveKuwo(track.songmid, quality)
-            SourceID.WY -> ResolvedURL(resolveNetEase(track.songmid))
+            SourceID.WY -> ResolvedURL(resolveNetEase(track.songmid), actualQuality = quality)
+            SourceID.KG -> resolveKugou(track, quality)
+            SourceID.TX -> resolveQQMusic(track.songmid, quality)
             else -> throw ResolveException("內建直連暫不支援 ${track.source.displayName}")
         }
     }
@@ -37,9 +50,6 @@ class BuiltInResolver(client: OkHttpClient) {
         Quality.K128 -> "128kmp3"
         Quality.K320 -> "320kmp3"
         Quality.FLAC -> "2000kflac"
-        // Extended tiers (hires/atmos/atmos_plus/master) — Kuwo's anti.s convert_url path
-        // only knows up to 4000khires. Anything fancier maps to the same Hi-Res request and
-        // gets de-facto downgraded to 4000khires by the backend.
         Quality.FLAC24, Quality.HIRES, Quality.ATMOS, Quality.ATMOS_PLUS, Quality.MASTER -> "4000khires"
     }
 
@@ -48,16 +58,23 @@ class BuiltInResolver(client: OkHttpClient) {
         var lastDRM: String? = null
         for (br in orderedKuwoBRs(preferred)) {
             runCatching { kuwoConvertURL3(songmid, br) }.getOrNull()?.let { u ->
-                if (isKuwoDRMPlaceholder(u)) lastDRM = u else return ResolvedURL(u)
+                if (isKuwoDRMPlaceholder(u)) lastDRM = u else return ResolvedURL(u, actualQuality = qualityForKuwoBR(br))
             }
         }
         runCatching { kuwoConvertURLLegacy(songmid, preferred) }.getOrNull()?.let { u ->
-            if (isKuwoDRMPlaceholder(u)) lastDRM = u else return ResolvedURL(u)
+            if (isKuwoDRMPlaceholder(u)) lastDRM = u else return ResolvedURL(u, actualQuality = quality)
         }
         lastDRM?.let {
-            return ResolvedURL(it, "酷我對未授權的請求只會回傳 DRM 佔位音訊。需要使用可解析真實 URL 的 v4 指令碼，才能播放原曲。")
+            return ResolvedURL(it, "酷我對未授權的請求只會回傳 DRM 佔位音訊。")
         }
         throw ResolveException("此曲目可能是 VIP 或受限制的歌曲")
+    }
+
+    private fun qualityForKuwoBR(br: String): Quality = when (br) {
+        "128kmp3" -> Quality.K128
+        "320kmp3" -> Quality.K320
+        "2000kflac" -> Quality.FLAC
+        else -> Quality.HIRES
     }
 
     private fun orderedKuwoBRs(br: String): List<String> {
@@ -75,13 +92,82 @@ class BuiltInResolver(client: OkHttpClient) {
     }
 
     private fun kuwoConvertURLLegacy(songmid: String, br: String): String? {
-        val url = "http://antiserver.kuwo.cn/anti.s?format=mp3&rid=$songmid&type=convert_url&response=url&br=$br"
-        val text = get(url)?.trim() ?: return null
+        val text = get("http://antiserver.kuwo.cn/anti.s?format=mp3&rid=$songmid&type=convert_url&response=url&br=$br")?.trim()
+            ?: return null
         return if (text.startsWith("http")) text else null
     }
 
     private fun isKuwoDRMPlaceholder(url: String): Boolean =
         url.substringAfterLast('/').substringBefore('?') in KUWO_DRM_PLACEHOLDERS
+
+    // MARK: Kugou — public mobile playInfo endpoint; only accepts returned free URLs.
+
+    private fun resolveKugou(track: Track, quality: Quality): ResolvedURL {
+        val hash = track.extras["hash"]?.takeIf { it.isNotBlank() }
+            ?: track.songmid.takeIf { it.isNotBlank() }
+            ?: throw ResolveException("酷狗曲目缺少 FileHash")
+        val url = "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=$hash"
+        val json = runCatching { JSONObject(get(url) ?: throw ResolveException("酷狗沒有回傳播放資料")) }
+            .getOrElse { throw ResolveException("酷狗播放解析失敗：${it.message}") }
+        if (json.optInt("pay_type", 0) != 0) {
+            throw ResolveException("此酷狗曲目需要會員或付費權限")
+        }
+        val playUrl = json.optString("url").ifEmpty { null }
+            ?: throw ResolveException("酷狗未提供可播放的免費串流")
+        val bitrate = json.optInt("bitRate", 128)
+        val actual = if (bitrate >= 256) Quality.K320 else Quality.K128
+        val warning = if (actual.ordinal < quality.ordinal) null else null
+        return ResolvedURL(playUrl, warning, actual)
+    }
+
+    // MARK: QQ Music — public vkey endpoint. Blank purl means unavailable to this session.
+
+    private fun resolveQQMusic(songmid: String, quality: Quality): ResolvedURL {
+        if (songmid.isBlank()) throw ResolveException("QQ 音樂曲目缺少 songmid")
+        val candidates = when (quality) {
+            Quality.K128 -> listOf("M500" to Quality.K128)
+            Quality.K320 -> listOf("M800" to Quality.K320, "M500" to Quality.K128)
+            Quality.FLAC, Quality.FLAC24, Quality.HIRES, Quality.ATMOS, Quality.ATMOS_PLUS, Quality.MASTER ->
+                listOf("F000" to Quality.FLAC, "M800" to Quality.K320, "M500" to Quality.K128)
+        }
+        var lastError = "QQ 音樂沒有回傳可播放串流"
+        for ((fileType, actualQuality) in candidates) {
+            val guid = (System.currentTimeMillis() % 1_000_000_000L).toString()
+            val param = JSONObject()
+                .put("guid", guid)
+                .put("songmid", JSONArray().put(songmid))
+                .put("songtype", JSONArray().put(0))
+                .put("uin", "0")
+                .put("loginflag", 1)
+                .put("platform", "20")
+            val requestJson = JSONObject()
+                .put("comm", JSONObject().put("ct", 24).put("cv", 0))
+                .put("req_1", JSONObject()
+                    .put("module", "vkey.GetVkeyServer")
+                    .put("method", "CgiGetVkey")
+                    .put("param", param)
+                )
+            val response = runCatching { postJson(QQ_VKEY_URL, requestJson.toString()) }
+                .getOrElse {
+                    lastError = "QQ 音樂連線失敗：${it.message}"
+                    continue
+                }
+            val data = runCatching {
+                JSONObject(response).optJSONObject("req_1")?.optJSONObject("data")
+            }.getOrNull()
+            val info = data?.optJSONArray("midurlinfo")?.optJSONObject(0)
+            val purl = info?.optString("purl").orEmpty()
+            if (purl.isBlank()) {
+                lastError = "QQ 音樂此音質目前無法公開播放"
+                continue
+            }
+            val sip = data?.optJSONArray("sip")?.optString(0).orEmpty()
+                .ifBlank { "https://dl.stream.qqmusic.qq.com/" }
+            val playUrl = if (purl.startsWith("http://") || purl.startsWith("https://")) purl else sip + purl
+            return ResolvedURL(playUrl, actualQuality = actualQuality)
+        }
+        throw ResolveException(lastError)
+    }
 
     // MARK: NetEase
 
@@ -106,8 +192,24 @@ class BuiltInResolver(client: OkHttpClient) {
         }
     }
 
+    private fun postJson(url: String, body: String): String {
+        val mediaType = MediaType.parse("application/json; charset=utf-8")
+        val requestBody = RequestBody.create(mediaType, body)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Referer", "https://y.qq.com/")
+            .post(requestBody)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw ResolveException("HTTP ${resp.code}")
+            return resp.body?.string() ?: throw ResolveException("空白回應")
+        }
+    }
+
     private companion object {
         const val UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+        const val QQ_VKEY_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
         val KUWO_DRM_PLACEHOLDERS = setOf("588957081.mp3")
     }
 }
