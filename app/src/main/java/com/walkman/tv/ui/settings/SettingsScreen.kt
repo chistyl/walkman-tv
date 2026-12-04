@@ -16,8 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -44,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
@@ -292,12 +289,12 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
         Section("音源自動探索") {
             Text(
-                "音樂來源由系統自動尋找與嘗試，不需要手動貼上 API、匯入指令碼或上傳音源檔案。",
+                "不再提供手動貼上 API、匯入指令碼或上傳音源檔案的操作；系統依已啟用的平台自動嘗試可用播放來源。",
                 color = AppColors.TextMuted,
                 fontSize = 12.sp,
             )
             Text(
-                "目前仍在補齊四大平台的自動解析與播放驗證；尚未確認可播放的來源不會標示為成功。",
+                "酷我、網易雲、酷狗、QQ 音樂的免匯入解析與實際播放驗證仍在補齊中；未通過播放驗證的來源不會標示為可用。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
