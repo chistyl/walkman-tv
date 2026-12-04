@@ -149,7 +149,7 @@ class SourceManager(
                 result.copy(url = checkedPlayUrl(result.url))
             }
         }.getOrNull()?.let { res ->
-            return ResolvedTrack(res.url, ResolveOrigin.DirectFallback, qForFallback, res.warning)
+            return ResolvedTrack(res.url, ResolveOrigin.DirectFallback, res.actualQuality ?: qForFallback, res.warning)
         }
 
         if (scriptFor(track.source, "musicUrl") == null) {
