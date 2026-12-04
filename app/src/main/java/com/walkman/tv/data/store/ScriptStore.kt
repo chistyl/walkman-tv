@@ -26,6 +26,13 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     private val _scripts = MutableStateFlow<List<UserScript>>(emptyList())
     val scripts: StateFlow<List<UserScript>> = _scripts.asStateFlow()
 
+    /** Result of importing a script; replaced is the prior same-name/same-author version. */
+    data class Imported(val script: UserScript, val replaced: UserScript?) {
+        val message: String
+            get() = if (replaced == null) "已添加音源：${script.name}"
+            else "已更新音源：${script.name}（替換了同名舊版本${replaced.version.takeIf { it.isNotBlank() }?.let { " v$it" } ?: ""}）"
+    }
+
     /**
      * Load saved user scripts, removing the retired bundled 野花 source from older installs.
      * The bundled source is no longer shipped or initialized.
