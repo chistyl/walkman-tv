@@ -29,18 +29,6 @@ class AppEvents {
     )
     val qrSearchKeyword: SharedFlow<String> = _qrSearchKeyword.asSharedFlow()
 
-    private val _qrScriptUrl = MutableSharedFlow<String>(
-        extraBufferCapacity = 4,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
-    val qrScriptUrl: SharedFlow<String> = _qrScriptUrl.asSharedFlow()
-
-    private val _qrScriptText = MutableSharedFlow<String>(
-        extraBufferCapacity = 2,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
-    val qrScriptText: SharedFlow<String> = _qrScriptText.asSharedFlow()
-
     private val _qrPlaylistName = MutableSharedFlow<String>(
         extraBufferCapacity = 4,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -63,8 +51,6 @@ class AppEvents {
 
     fun postMenuKey() { _menuKey.tryEmit(Unit) }
     fun postQrSearchKeyword(q: String) { _qrSearchKeyword.tryEmit(q) }
-    fun postQrScriptUrl(url: String) { _qrScriptUrl.tryEmit(url) }
-    fun postQrScriptText(text: String) { _qrScriptText.tryEmit(text) }
     fun postQrPlaylistName(name: String) { _qrPlaylistName.tryEmit(name) }
     fun postQrSonglistUrl(url: String) { _qrSonglistUrl.tryEmit(url) }
     fun postPlayerClosed() { _playerClosed.tryEmit(Unit) }
