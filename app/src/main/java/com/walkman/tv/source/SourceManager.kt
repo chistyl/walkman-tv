@@ -37,6 +37,21 @@ class SourceManager(
 
     @Volatile var fallbackEnabled: Boolean = true
 
+    private val healthRegistry = SourceHealthRegistry()
+
+    /** PlaybackController reports only actual ExoPlayer outcomes, not URL-resolution success. */
+    fun reportPlaybackSuccess(url: String) = healthRegistry.reportSuccess(url)
+
+    fun reportPlaybackFailure(url: String) = healthRegistry.reportFailure(url)
+
+    private fun checkedPlayUrl(raw: String?): String {
+        val url = PlayUrlValidator.requireHttpUrl(raw)
+        if (healthRegistry.isCoolingDown(url)) {
+            throw SourceException("此播放網址近期播放失敗，暫時略過並改試其他來源")
+        }
+        return url
+    }
+
     class SourceException(message: String) : Exception(message)
 
     suspend fun load(script: UserScript): Result<ScriptCapabilities> {
@@ -131,7 +146,7 @@ class SourceManager(
                     throw SourceException("此曲目沒有可用的免費播放串流")
                 }
             }.let { result ->
-                result.copy(url = PlayUrlValidator.requireHttpUrl(result.url))
+                result.copy(url = checkedPlayUrl(result.url))
             }
         }.getOrNull()?.let { res ->
             return ResolvedTrack(res.url, ResolveOrigin.DirectFallback, qForFallback, res.warning)
@@ -175,7 +190,7 @@ class SourceManager(
                     if (result.warning?.contains("DRM", ignoreCase = true) == true) {
                         throw SourceException("alternative source returned a restricted placeholder")
                     }
-                }.let { result -> PlayUrlValidator.requireHttpUrl(result.url) }
+                }.let { result -> checkedPlayUrl(result.url) }
             }.getOrNull()?.let { url ->
                 val warn = "原本的 ${track.source.displayName} 音源無法取得播放網址，已自動切換至 ${alt.source.displayName}"
                 return ResolvedTrack(url, ResolveOrigin.OtherSource(alt.source), altQuality, warn)
@@ -192,7 +207,7 @@ class SourceManager(
         val obj = result as? JSONObject
         val url = obj?.optJSONObject("data")?.optString("url")?.ifEmpty { null }
             ?: obj?.optString("url")?.ifEmpty { null }
-        return PlayUrlValidator.requireHttpUrl(url)
+        return checkedPlayUrl(url)
     }
 
     /** Ask a user script for lyric data — raw `{lyric, tlyric, rlyric, lxlyric}` (iOS `requestLyric`). */
