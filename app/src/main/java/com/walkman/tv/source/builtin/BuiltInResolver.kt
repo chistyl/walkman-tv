@@ -132,10 +132,16 @@ class BuiltInResolver(client: OkHttpClient) {
         var lastError = "QQ 音樂沒有回傳可播放串流"
         for ((fileType, actualQuality) in candidates) {
             val guid = (System.currentTimeMillis() % 1_000_000_000L).toString()
+            // QQ's vkey endpoint needs the requested file name as well as songmid.
+            // Without it, M500/M800/F000 retries send identical requests and the server
+            // may return an empty purl even when a lower public tier is available.
+            val extension = if (fileType == "F000") "flac" else "mp3"
+            val fileName = "$fileType$songmid$songmid.$extension"
             val param = JSONObject()
                 .put("guid", guid)
                 .put("songmid", JSONArray().put(songmid))
                 .put("songtype", JSONArray().put(0))
+                .put("filename", JSONArray().put(fileName))
                 .put("uin", "0")
                 .put("loginflag", 1)
                 .put("platform", "20")
