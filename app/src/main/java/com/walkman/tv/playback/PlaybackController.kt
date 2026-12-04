@@ -82,6 +82,9 @@ class PlaybackController(
      *  successful play, on a fresh playAt(), or once we've given up and skipped to next. */
     private var networkRetryCount: Int = 0
 
+    /** URL currently loaded by ExoPlayer; health is updated from READY/error callbacks only. */
+    @Volatile private var activeResolvedUrl: String? = null
+
     /** Number of consecutive *tracks* that have failed back-to-back (resolve failed or an
      *  unrecoverable player error). Auto-skip to next on each failure; stop only once this hits
      *  [MAX_CONSECUTIVE_FAILURES]. Reset to 0 when any track actually reaches READY, and on a
@@ -251,6 +254,8 @@ class PlaybackController(
                     if (_state.value.isMv) exitMv() else handleEnded()
                 }
                 if (playbackState == Player.STATE_READY) {
+                    // READY is the first authoritative signal that the resolved stream is playable.
+                    activeResolvedUrl?.let(sources::reportPlaybackSuccess)
                     // A track actually started — clear the consecutive-failure streak.
                     consecutiveFailures = 0
                     _state.value = _state.value.copy(durationMs = player.duration.coerceAtLeast(0))
@@ -262,9 +267,12 @@ class PlaybackController(
                 // from spec §3 — re-cascade from one tier below the current attempt. Network /
                 // unauthorized errors get surfaced as-is.
                 val isFormatReject = error.errorCode in FORMAT_REJECT_CODES
+                val failedUrl = activeResolvedUrl
                 val current = lastAttemptedQuality
                 val track = _state.value.currentTrack
                 if (isFormatReject && track != null && current != null && current != Quality.K128) {
+                    failedUrl?.let(sources::reportPlaybackFailure)
+                    activeResolvedUrl = null
                     val full = Quality.orderedHighToLow
                     val idx = full.indexOf(current)
                     val below = if (idx >= 0 && idx + 1 < full.size) full[idx + 1] else Quality.K128
@@ -310,10 +318,14 @@ class PlaybackController(
                         "PlaybackController",
                         "network retries exhausted on ${track.name}; skipping to next",
                     )
+                    failedUrl?.let(sources::reportPlaybackFailure)
+                    activeResolvedUrl = null
                     failAndAdvance("網路不穩定")
                     return
                 }
-                // Any other error — this track failed; auto-skip (or stop after too many in a row).
+                // Any other error — this stream failed; cool it down before auto-advancing.
+                failedUrl?.let(sources::reportPlaybackFailure)
+                activeResolvedUrl = null
                 failAndAdvance(error.errorCodeName)
             }
         })
@@ -438,6 +450,7 @@ class PlaybackController(
         // cascade retries (cap != null) keep them so [onPlayerError] can keep stepping down or
         // continue counting retries within the same logical attempt.
         if (qualityCap == null) {
+            activeResolvedUrl = null
             lastAttemptedQuality = null
             networkRetryCount = 0
             // Silence the previous song right away. Resolving can take a long time with a slow or
@@ -502,6 +515,7 @@ class PlaybackController(
                     .build()
                 // Remember the tier so onPlayerError can re-cascade from one tier below if
                 // ExoPlayer rejects the file format.
+                activeResolvedUrl = r.url
                 lastAttemptedQuality = r.quality
                 // Successful resolve + setMediaItem → reset the network retry counter so the
                 // next track gets a fresh budget.
