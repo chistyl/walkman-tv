@@ -1,5 +1,6 @@
 package com.walkman.tv.source.builtin
 
+import android.util.Log
 import com.walkman.tv.data.model.Quality
 import com.walkman.tv.data.model.SourceID
 import com.walkman.tv.data.model.Track
@@ -183,19 +184,57 @@ class BuiltInResolver(client: OkHttpClient) {
             .header("User-Agent", UA)
             .build()
         client.newCall(req).execute().use { resp ->
-            if (resp.code !in listOf(301, 302, 303)) throw ResolveException("HTTP ${resp.code}")
-            val location = resp.header("Location") ?: throw ResolveException("未回傳播放網址")
-            if (location.contains("/404")) throw ResolveException("此曲目可能是 VIP 或受限制的歌曲")
-            return location
+            if (resp.code in REDIRECT_CODES) {
+                val location = resp.header("Location") ?: throw ResolveException("網易雲轉址未提供 Location")
+                val resolved = resolveRedirectUrl(resp.request.url, location)
+                if (resolved.contains("/404")) throw ResolveException("此曲目可能是 VIP 或受限制的歌曲")
+                return resolved
+            }
+            // Some edge/CDN responses serve the audio directly instead of redirecting.
+            val contentType = resp.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+            if (resp.isSuccessful && (contentType.startsWith("audio/") || contentType == "application/octet-stream")) {
+                return resp.request.url.toString()
+            }
+            throw ResolveException("網易雲播放解析 HTTP ${resp.code}（${contentType.ifBlank { "unknown content type" }}）")
         }
     }
 
+    /**
+     * Resolve API GET redirects explicitly. This client intentionally disables OkHttp's
+     * automatic redirect handling so API responses can be inspected; without this loop,
+     * Kuwo/Kugou endpoints returning 301/302/307/308 are mistaken for empty responses.
+     */
     private fun get(url: String): String? {
-        val req = Request.Builder().url(url).header("User-Agent", UA).build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            return resp.body?.string()
+        var currentUrl = url
+        for (redirectCount in 0..MAX_REDIRECTS) {
+            val req = Request.Builder().url(currentUrl).header("User-Agent", UA).build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code in REDIRECT_CODES) {
+                    val location = resp.header("Location")
+                        ?: throw ResolveException("${resp.request.url.host} 轉址未提供 Location")
+                    if (redirectCount == MAX_REDIRECTS) {
+                        throw ResolveException("${resp.request.url.host} 轉址次數超過上限")
+                    }
+                    currentUrl = resolveRedirectUrl(resp.request.url, location)
+                    Log.d(TAG, "GET redirect ${resp.request.url.host} -> ${currentUrl.substringBefore('/', currentUrl)}")
+                } else {
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "GET ${resp.request.url.host} failed with HTTP ${resp.code}")
+                        return null
+                    }
+                    return resp.body?.string()
+                }
+            }
         }
+        throw ResolveException("API 轉址次數超過上限")
+    }
+
+    private fun resolveRedirectUrl(base: okhttp3.HttpUrl, location: String): String {
+        val target = base.resolve(location) ?: throw ResolveException("無效的轉址網址")
+        if (target.scheme != "http" && target.scheme != "https") {
+            throw ResolveException("不支援的轉址協定")
+        }
+        return target.toString()
     }
 
     private fun postJson(url: String, body: String): String {
@@ -214,6 +253,9 @@ class BuiltInResolver(client: OkHttpClient) {
     }
 
     private companion object {
+        const val TAG = "BuiltInResolver"
+        const val MAX_REDIRECTS = 5
+        val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         const val UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
         const val QQ_VKEY_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
         val KUWO_DRM_PLACEHOLDERS = setOf("588957081.mp3")
