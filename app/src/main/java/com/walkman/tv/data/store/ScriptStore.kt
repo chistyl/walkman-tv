@@ -28,59 +28,16 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     private val _scripts = MutableStateFlow<List<UserScript>>(emptyList())
     val scripts: StateFlow<List<UserScript>> = _scripts.asStateFlow()
 
-    /**
-     * Load saved scripts first, then install the bundled 野花 v1 source only when no matching
-     * source is already present. Existing user scripts are never replaced or removed.
-     *
-     * The bundled script performs network requests during initialization. Keep that operation
-     * bounded and best-effort so an unavailable third-party service cannot prevent app startup.
-     */
-    suspend fun loadAll(installBundled: Boolean = true) {
+    /** Load only scripts explicitly imported by the user. */
+    suspend fun loadAll() {
         val persisted = withContext(Dispatchers.IO) { store.load() }
         _scripts.value = persisted
-        persisted.filter { it.enabled }.forEach { sourceManager.load(it) }
-        if (installBundled) installBundledYehuaIfMissing()
-    }
-
-    /** Optional first-run source setup; callers may defer this network work until after startup. */
-    suspend fun installBundledIfMissing() {
-        installBundledYehuaIfMissing()
-    }
-
-    private suspend fun installBundledYehuaIfMissing() {
-        mutationMutex.withLock {
-        // Treat either historical display name as an existing installation. This also protects
-        // a user's manually imported copy, even if its author metadata differs.
-        if (_scripts.value.any { it.name.trim() in BUNDLED_YEHUA_NAMES }) return
-
-        val raw = try {
-            withContext(Dispatchers.IO) {
-                context.assets.open(BUNDLED_YEHUA_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        persisted.filter { it.enabled }.forEach { script ->
+            sourceManager.load(script).onFailure { error ->
+                android.util.Log.w("ScriptStore", "Unable to load '${script.name}': ${error.message}")
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return
-        }
-
-        // Do not block startup indefinitely on a third-party source's init/network requests.
-        val imported = try {
-            withTimeoutOrNull(BUNDLED_IMPORT_TIMEOUT_MS) { importUnlocked(raw) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            android.util.Log.w(TAG, "Bundled 野花 v1 source import failed: ${error.message}")
-            return
-        } ?: run {
-            android.util.Log.w(TAG, "Bundled 野花 v1 source import timed out")
-            return
-        }
-        imported.onFailure {
-            android.util.Log.w(TAG, "Bundled 野花 v1 source was rejected: ${it.message}")
-        }
         }
     }
-
     /** Result of [import]: [replaced] is the older copy of the same script (same name + author)
      *  that this import updated in place, or null when it was added as a new source. */
     data class Imported(val script: UserScript, val replaced: UserScript?) {
@@ -147,11 +104,6 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     private suspend fun persist() = withContext(Dispatchers.IO) { store.save(_scripts.value) }
 
     companion object {
-        private const val TAG = "ScriptStore"
-        private const val BUNDLED_YEHUA_ASSET = "script/yehua-v1.js"
-        private const val BUNDLED_IMPORT_TIMEOUT_MS = 12_000L
-        private val BUNDLED_YEHUA_NAMES = setOf("野花🌷", "野花")
-
         private val headerBlock = Regex("""/\*[\s\S]*?\*/""")
         private val tagLine = Regex("""@(\w+)\s+(.+)""")
 
