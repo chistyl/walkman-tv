@@ -121,19 +121,24 @@ class SourceManager(
 
         tryOtherSources(track, preferred)?.let { return it }
 
-        if (fallbackEnabled) {
-            val qForFallback = if (track.qualities.contains(preferred)) preferred else (track.qualities.firstOrNull() ?: Quality.K128)
-            attempt {
-                builtIn.resolve(track, qForFallback).let { result ->
-                    result.copy(url = PlayUrlValidator.requireHttpUrl(result.url))
+        // Treat the built-in public endpoints as automatic providers, not as a user-toggle
+        // fallback. This lets KW/WY tracks play without asking the user to import a script.
+        // A DRM/entitlement placeholder is never accepted as a playable URL.
+        val qForFallback = if (track.qualities.contains(preferred)) preferred else (track.qualities.firstOrNull() ?: Quality.K128)
+        attempt {
+            builtIn.resolve(track, qForFallback).also { result ->
+                if (result.warning?.contains("DRM", ignoreCase = true) == true) {
+                    throw SourceException("此曲目沒有可用的免費播放串流")
                 }
-            }.getOrNull()?.let { res ->
-                return ResolvedTrack(res.url, ResolveOrigin.DirectFallback, qForFallback, res.warning)
+            }.let { result ->
+                result.copy(url = PlayUrlValidator.requireHttpUrl(result.url))
             }
+        }.getOrNull()?.let { res ->
+            return ResolvedTrack(res.url, ResolveOrigin.DirectFallback, qForFallback, res.warning)
         }
 
         if (scriptFor(track.source, "musicUrl") == null) {
-            throw SourceException("沒有指令碼提供 ${track.source.displayName} 音源，請前往「設定」→「自訂音源」匯入指令碼")
+            throw SourceException("目前找不到可用的 ${track.source.displayName} 播放解析來源，系統已自動搜尋其他已啟用平台")
         }
         throw SourceException("這首 ${track.source.displayName} 歌曲無法取得播放網址，請換一首歌曲或更換可用的指令碼")
     }
@@ -149,15 +154,31 @@ class SourceManager(
         val alternatives = otherSourceFinder.findMatches(track, allowedSources = enabledSources)
         if (alternatives.isEmpty()) return null
         for (alt in alternatives.take(5)) {
-            val altLS = scriptFor(alt.source, "musicUrl") ?: continue
-            val q = pickPlayQuality(
-                preferred,
-                alt.qualities.toSet(),
-                altLS.capabilities.sources[alt.source]?.qualities?.toSet() ?: emptySet(),
-            )
-            attempt { resolveViaScript(alt, q, altLS) }.getOrNull()?.let { url ->
-                val warn = "原本的 ${track.source.displayName} 音源無法取得播放網址，已切換至 ${alt.source.displayName}"
-                return ResolvedTrack(url, ResolveOrigin.OtherSource(alt.source), q, warn)
+            val altLS = scriptFor(alt.source, "musicUrl")
+            if (altLS != null) {
+                val q = pickPlayQuality(
+                    preferred,
+                    alt.qualities.toSet(),
+                    altLS.capabilities.sources[alt.source]?.qualities?.toSet() ?: emptySet(),
+                )
+                attempt { resolveViaScript(alt, q, altLS) }.getOrNull()?.let { url ->
+                    val warn = "原本的 ${track.source.displayName} 音源無法取得播放網址，已切換至 ${alt.source.displayName}"
+                    return ResolvedTrack(url, ResolveOrigin.OtherSource(alt.source), q, warn)
+                }
+            }
+
+            // Try built-in endpoints on matching alternative results as well. The resolver
+            // currently supports KW/WY; KG/TX remain available through their loaded providers.
+            val altQuality = alt.qualities.firstOrNull() ?: Quality.K128
+            attempt {
+                builtIn.resolve(alt, altQuality).also { result ->
+                    if (result.warning?.contains("DRM", ignoreCase = true) == true) {
+                        throw SourceException("alternative source returned a restricted placeholder")
+                    }
+                }.let { result -> PlayUrlValidator.requireHttpUrl(result.url) }
+            }.getOrNull()?.let { url ->
+                val warn = "原本的 ${track.source.displayName} 音源無法取得播放網址，已自動切換至 ${alt.source.displayName}"
+                return ResolvedTrack(url, ResolveOrigin.OtherSource(alt.source), altQuality, warn)
             }
         }
         return null
