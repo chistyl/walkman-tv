@@ -11,7 +11,7 @@ import org.json.JSONObject
 
 /**
  * Direct platform endpoints used as a last-resort fallback (iOS `BuiltInResolver`).
- * Only kw / wy are feasible without complex signing.
+ * Direct free-tier endpoints for kw / kg / wy; QQ requires a v4 script for VKey resolution.
  */
 class BuiltInResolver(client: OkHttpClient) {
 
@@ -27,6 +27,7 @@ class BuiltInResolver(client: OkHttpClient) {
         when (track.source) {
             SourceID.KW -> resolveKuwo(track.songmid, quality)
             SourceID.WY -> ResolvedURL(resolveNetEase(track.songmid))
+            SourceID.KG -> ResolvedURL(resolveKugou(track))
             else -> throw ResolveException("內建直連暫不支援 ${track.source.displayName}")
         }
     }
@@ -82,6 +83,52 @@ class BuiltInResolver(client: OkHttpClient) {
 
     private fun isKuwoDRMPlaceholder(url: String): Boolean =
         url.substringAfterLast('/').substringBefore('?') in KUWO_DRM_PLACEHOLDERS
+
+    // MARK: Kugou
+
+    /**
+     * Port of the public LX source's Kugou resolver. It only accepts tracks whose
+     * privilege flag is within the free tier; VIP/paid results are rejected.
+     */
+    private fun resolveKugou(track: Track): String {
+        val hash = track.extras["hash"]?.takeIf { it.isNotBlank() }
+            ?: throw ResolveException("酷狗歌曲缺少 hash，無法解析播放網址")
+        val albumId = (track.albumId ?: track.extras["album_id"] ?: track.extras["albumId"])
+            ?.takeIf { it.isNotBlank() }
+            ?: throw ResolveException("酷狗歌曲缺少 albumId，無法解析播放網址")
+        val url = okhttp3.HttpUrl.Builder()
+            .scheme("https")
+            .host("wwwapi.kugou.com")
+            .addPathSegments("yy/index.php")
+            .addQueryParameter("r", "play/getdata")
+            .addQueryParameter("hash", hash)
+            .addQueryParameter("platid", "4")
+            .addQueryParameter("album_id", albumId)
+            .addQueryParameter("mid", "00000000000000000000000000000000")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Referer", "https://www.kugou.com/")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ResolveException("酷狗 HTTP ${response.code}")
+            val body = response.body?.string().orEmpty()
+            val root = runCatching { JSONObject(body) }.getOrNull()
+                ?: throw ResolveException("酷狗回傳資料格式錯誤")
+            if (root.optInt("status") != 1) {
+                throw ResolveException("酷狗未提供可播放音源（status=${root.optInt("status")}）")
+            }
+            val data = root.optJSONObject("data")
+                ?: throw ResolveException("酷狗未回傳歌曲資料")
+            if (data.optInt("privilege", 0) > 9) {
+                throw ResolveException("酷狗此曲目屬於受限制音源")
+            }
+            return data.optString("play_backup_url").ifBlank {
+                throw ResolveException("酷狗免費音源未回傳播放網址")
+            }
+        }
+    }
 
     // MARK: NetEase
 
