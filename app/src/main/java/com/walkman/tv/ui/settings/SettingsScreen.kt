@@ -15,7 +15,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,23 +26,15 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.SurroundSound
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.walkman.tv.ui.components.FolderBrowser
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,19 +44,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.walkman.tv.data.model.Quality
-import com.walkman.tv.di.getLanIp
 import com.walkman.tv.ui.appContainer
-import com.walkman.tv.ui.components.QrDialog
 import com.walkman.tv.ui.components.TvFocusable
 import com.walkman.tv.ui.components.TvPill
-import com.walkman.tv.ui.components.TvTextFieldHost
 import com.walkman.tv.ui.theme.AppColors
 import kotlinx.coroutines.launch
 
@@ -74,36 +61,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val importFocus = remember { FocusRequester() }
     val settings by appContainer.settingsStore.settings.collectAsState()
-    val scripts by appContainer.scriptStore.scripts.collectAsState()
-    var url by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf<String?>(null) }
-    var showQr by remember { mutableStateOf(false) }
-    var pendingDelete by remember { mutableStateOf<com.walkman.tv.data.model.UserScript?>(null) }
-
-    // System file picker (SAF) for .js scripts.
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                status = "正在讀取檔案…"
-                val raw = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use {
-                            it.readBytes().toString(Charsets.UTF_8)
-                        }
-                    }.getOrNull()
-                }
-                if (raw.isNullOrEmpty()) {
-                    status = "讀取檔案失敗"
-                } else {
-                    status = "正在匯入檔案…"
-                    val r = appContainer.scriptStore.import(raw)
-                    status = r.fold({ it.message }, { "匯入失敗：${it.message}" })
-                }
-            }
-        }
-    }
 
     // In-app File browser for the download folder (TVs often lack a SAF picker). Writing needs
     // WRITE_EXTERNAL_STORAGE on API ≤ 29, or All-files access on 30+.
@@ -137,22 +95,6 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         } else {
             dlPermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
-    }
-
-    // Receive script payloads from the phone-to-TV QR flow.
-    LaunchedEffect(Unit) {
-        appContainer.events.qrScriptUrl.collect { u ->
-            showQr = false
-            importFromUrl(scope, u) { status = it }
-        }
-    }
-    LaunchedEffect(Unit) {
-        appContainer.events.qrScriptText.collect { raw ->
-            showQr = false
-            status = "正在匯入上傳的指令碼…"
-            val r = appContainer.scriptStore.import(raw)
-            status = r.fold({ it.message }, { "匯入失敗：${it.message}" })
         }
     }
 
@@ -348,154 +290,16 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        Section("自訂音源") {
+        Section("音源自動探索") {
             Text(
-                "貼上 URL 可自動從遠端載入；直接貼上指令碼則會以 JS 程式碼匯入；也可上傳 .js 檔案，或掃描 QR Code 透過手機／電腦操作。",
+                "音樂來源由系統自動尋找與嘗試，不需要手動貼上 API、匯入指令碼或上傳音源檔案。",
                 color = AppColors.TextMuted,
                 fontSize = 12.sp,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TvTextFieldHost(modifier = Modifier.weight(1f), shape = RoundedCornerShape(4.dp)) { fieldModifier ->
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(fieldModifier),
-                        placeholder = { Text("URL（http://...）或直接貼上 JS 程式碼", color = AppColors.TextMuted) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { importInput(scope, url) { status = it } }),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = AppColors.TextPrimary,
-                            unfocusedTextColor = AppColors.TextPrimary,
-                            focusedBorderColor = AppColors.AccentGreen,
-                            unfocusedBorderColor = AppColors.Card,
-                            cursorColor = AppColors.AccentGreen,
-                        ),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                TvPill(
-                    onClick = { importInput(scope, url) { status = it } },
-                    selected = true,
-                    focusRequester = importFocus,
-                ) {
-                    Text("匯入", fontSize = 14.sp)
-                }
-                Spacer(Modifier.width(8.dp))
-                TvPill(
-                    onClick = {
-                        runCatching {
-                            filePicker.launch(arrayOf("application/javascript", "text/javascript", "application/x-javascript", "text/plain", "*/*"))
-                        }.onFailure { status = "找不到可用的檔案選擇器" }
-                    },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("上傳檔案", fontSize = 13.sp)
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                TvPill(
-                    onClick = { showQr = true },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(10.dp),
-                ) {
-                    Icon(Icons.Filled.QrCode2, contentDescription = "掃碼匯入", modifier = Modifier.size(22.dp))
-                }
-            }
-            status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
-
-            Spacer(Modifier.padding(top = 6.dp))
-            if (scripts.isEmpty()) {
-                Text("尚未匯入任何指令碼", color = AppColors.TextMuted, fontSize = 13.sp)
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    scripts.forEach { s ->
-                        // Two side-by-side focusables (toggle area + delete pill). The delete
-                        // path used to live on the UI's rememberCoroutineScope, which gets
-                        // cancelled when the user navigates away mid-click; route through
-                        // appContainer.appScope so the unload + filter + persist sequence
-                        // can't be interrupted between steps.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TvFocusable(
-                                onClick = { scope.launch { appContainer.scriptStore.setEnabled(s.id, !s.enabled) } },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(s.name, color = AppColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("v${s.version}  ${s.author}", color = AppColors.TextMuted, fontSize = 12.sp)
-                                    }
-                                    Text(
-                                        if (s.enabled) "已啟用" else "已停用",
-                                        color = if (s.enabled) AppColors.AccentGreen else AppColors.TextMuted,
-                                        fontSize = 12.sp,
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            TvPill(
-                                onClick = { pendingDelete = s },
-                                accent = AppColors.Danger,
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                            ) { Text("刪除", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                        }
-                    }
-                }
-            }
-        }
-
-    }
-
-    pendingDelete?.let { target ->
-        DeleteScriptConfirmDialog(
-            scriptName = target.name,
-            onCancel = { pendingDelete = null },
-            onConfirm = {
-                // Use the appScope (process-lived) so the unload + filter + persist sequence
-                // can't be cancelled by leaving Settings mid-delete.
-                pendingDelete = null
-                appContainer.appScope.launch {
-                    appContainer.scriptStore.remove(target.id)
-                    status = "已刪除：${target.name}"
-                }
-            },
-        )
-    }
-
-    if (showQr) {
-        val ip = remember { getLanIp() }
-        val port = appContainer.localServer?.boundPort
-        if (ip != null && port != null) {
-            QrDialog(
-                url = "http://$ip:$port/script",
-                title = "掃碼匯入音源",
-                subtitle = "可使用手機掃碼或透過電腦開啟網址，並貼上指令碼 URL 或上傳 .js 檔案",
-                onDismiss = { showQr = false },
-            )
-        } else {
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { showQr = false },
-                title = { Text("無法啟動掃碼") },
-                text = { Text("請確認電視已連線至 Wi-Fi，且本機服務已啟動後再試。") },
-                confirmButton = {
-                    androidx.compose.material3.TextButton(onClick = { showQr = false }) {
-                        Text("好", color = AppColors.AccentGreen)
-                    }
-                },
-                containerColor = AppColors.BgPanel,
-                titleContentColor = AppColors.TextPrimary,
-                textContentColor = AppColors.TextSecondary,
+            Text(
+                "目前仍在補齊四大平台的自動解析與播放驗證；尚未確認可播放的來源不會標示為成功。",
+                color = AppColors.TextMuted,
+                fontSize = 11.sp,
             )
         }
     }
@@ -513,50 +317,6 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             },
             onCancel = { showDownloadBrowser = false },
         )
-    }
-}
-
-/** Whether we can write to arbitrary folders with java.io.File right now. */
-private fun hasStorageWriteAccess(ctx: android.content.Context): Boolean =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-    } else {
-        ContextCompat.checkSelfPermission(
-            ctx,
-            android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    }
-
-/**
- * Auto-detects the input: if it looks like an http(s) URL, fetches the URL and imports the
- * body; otherwise treats the input as raw JS code and imports it directly. Used by both the
- * "匯入" button and the IME "完成" action.
- */
-private fun importInput(scope: kotlinx.coroutines.CoroutineScope, input: String, onStatus: (String) -> Unit) {
-    if (input.isBlank()) return
-    val trimmed = input.trim()
-    val isUrl = trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
-    scope.launch {
-        onStatus(if (isUrl) "正在下載指令碼…" else "正在匯入指令碼…")
-        val result = runCatching {
-            val raw = if (isUrl) appContainer.fetchText(trimmed) else trimmed
-            appContainer.scriptStore.import(raw).getOrThrow()
-        }
-        onStatus(result.fold({ it.message }, { "匯入失敗：${it.message}" }))
-    }
-}
-
-// Kept for backwards-compat callers that already exist; just delegates.
-private fun importFromUrl(scope: kotlinx.coroutines.CoroutineScope, url: String, onStatus: (String) -> Unit) {
-    if (url.isBlank()) return
-    scope.launch {
-        onStatus("正在匯入…")
-        val result = runCatching {
-            val raw = appContainer.fetchText(url.trim())
-            appContainer.scriptStore.import(raw).getOrThrow()
-        }
-        onStatus(result.fold({ it.message }, { "匯入失敗：${it.message}" }))
     }
 }
 
@@ -589,53 +349,3 @@ private fun qualityIcon(q: Quality): androidx.compose.ui.graphics.vector.ImageVe
     Quality.MASTER -> Icons.Filled.Diamond
 }
 
-@Composable
-private fun DeleteScriptConfirmDialog(
-    scriptName: String,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val cancelFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onCancel,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .width(360.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(AppColors.BgPanel)
-                .padding(horizontal = 24.dp, vertical = 22.dp),
-        ) {
-            Text("刪除自訂音源", color = AppColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "確定要刪除「$scriptName」嗎？刪除後需要重新匯入才能使用。",
-                color = AppColors.TextSecondary,
-                fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(22.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-            ) {
-                TvPill(
-                    onClick = onCancel,
-                    focusRequester = cancelFocus,
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-                ) {
-                    Text("取消", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-                TvPill(
-                    onClick = onConfirm,
-                    selected = true,
-                    accent = AppColors.Danger,
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-                ) {
-                    Text("確定", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
