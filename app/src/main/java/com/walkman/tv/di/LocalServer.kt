@@ -2,19 +2,15 @@ package com.walkman.tv.di
 
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
-import java.io.File
 
 /**
  * Tiny in-app HTTP server that exposes mobile-friendly forms over the LAN so the user's phone
- * can push input into the TV (search keyword, custom-source script URL, or uploaded .js file).
+ * can push input into the TV (search keyword).
  * The TV side advertises the URL via a QR dialog.
  *
  * Routes (GET = HTML form, POST = receive payload):
  *   GET  /search             - search input form
  *   POST /api/search         - field "q"    -> events.qrSearchKeyword
- *   GET  /script             - script-import form (URL + file upload)
- *   POST /api/script-url     - field "url"  -> events.qrScriptUrl
- *   POST /api/script-file    - multipart field "file" -> events.qrScriptText
  *   GET  /playlist-name      - playlist name input form (Chinese-friendly via phone IME)
  *   POST /api/playlist-name  - field "name" -> events.qrPlaylistName
  *   GET  /songlist-url       - songlist URL paste form (avoids TV-side IME entirely)
@@ -56,7 +52,6 @@ class LocalServer private constructor(
     private fun handleGet(session: IHTTPSession): Response = when (session.uri.trimEnd('/')) {
         "/api/hotsearch" -> json(runCatching { hotSearchJson() }.getOrDefault("[]"))
         "/search" -> html(SEARCH_HTML)
-        "/script" -> html(SCRIPT_HTML)
         "/playlist-name" -> html(PLAYLIST_NAME_HTML)
         "/songlist-url" -> html(SONGLIST_URL_HTML)
         "" -> html(INDEX_HTML)
@@ -72,21 +67,6 @@ class LocalServer private constructor(
                 val q = params["q"]?.firstOrNull().orEmpty().trim()
                 if (q.isNotEmpty()) events.postQrSearchKeyword(q)
                 html(donePage("已傳送至電視：$q"))
-            }
-            "/api/script-url" -> {
-                val url = params["url"]?.firstOrNull().orEmpty().trim()
-                if (url.isNotEmpty()) events.postQrScriptUrl(url)
-                html(donePage("URL 已傳送：$url"))
-            }
-            "/api/script-file" -> {
-                val tmpPath = files["file"]
-                val text = tmpPath?.let { runCatching { File(it).readText() }.getOrNull() }
-                if (!text.isNullOrEmpty()) {
-                    events.postQrScriptText(text)
-                    html(donePage("已上傳長度 ${text.length} 字元的指令碼"))
-                } else {
-                    html(donePage("未收到檔案"))
-                }
             }
             "/api/playlist-name" -> {
                 val name = params["name"]?.firstOrNull().orEmpty().trim()
@@ -149,7 +129,6 @@ class LocalServer private constructor(
               <h2>隨便聽</h2>
               <p>選擇要在電視上執行的操作：</p>
               <div class="card"><a href="/search"><h2>🔍 搜尋歌曲</h2></a></div>
-              <div class="card"><a href="/script"><h2>📜 匯入自訂音源</h2></a></div>
               <div class="card"><a href="/playlist-name"><h2>✏️ 輸入歌單名稱</h2></a></div>
               <div class="card"><a href="/songlist-url"><h2>🔗 傳送歌單連結</h2></a></div>
             </body></html>
@@ -253,24 +232,6 @@ class LocalServer private constructor(
               <form class="card" method="POST" action="/api/songlist-url">
                 <textarea name="url" placeholder="例如 https://music.163.com/playlist?id=2034742057" rows="3" autofocus></textarea>
                 <button>傳送至電視</button>
-              </form>
-            </body></html>
-        """.trimIndent()
-
-        private val SCRIPT_HTML = """
-            <!doctype html><html><head><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>自訂音源 · 隨便聽</title>$PAGE_CSS</head>
-            <body>
-              <h2>匯入自訂音源</h2>
-              <p>支援兩種方式：貼上指令碼 URL，或直接上傳 .js 檔案。送出後電視會自動載入。</p>
-              <form class="card" method="POST" action="/api/script-url">
-                <input name="url" placeholder="指令碼 URL（例如 https://.../source.js）">
-                <button>傳送 URL</button>
-              </form>
-              <form class="card" method="POST" action="/api/script-file" enctype="multipart/form-data">
-                <input type="file" name="file">
-                <button>上傳指令碼檔案</button>
               </form>
             </body></html>
         """.trimIndent()
